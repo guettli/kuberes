@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}} · kuberes</title>
+{{if .Scanning}}<meta http-equiv="refresh" content="3">{{end}}
 <style>
 :root {
   --bg: #fafaf9; --fg: #1c1917; --muted: #78716c; --line: #e7e5e4; --head: #f5f5f4;
@@ -67,6 +68,7 @@ button { font: inherit; padding: 2px 10px; cursor: pointer; }
   <span>scanned {{time .ScannedAt}}</span>
 </p>
 {{range .Warnings}}<div class="warn">{{.}}</div>{{end}}{{end}}
+{{if .Scanning}}<div class="warn">Scanning the cluster, the page reloads itself.</div>{{end}}
 {{with .ScanError}}<div class="warn error">Last scan failed{{if $.Report}}, showing the previous one{{end}}: {{.}}</div>{{end}}
 {{template "content" .}}
 </body>

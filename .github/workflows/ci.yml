@@ -72,8 +72,8 @@ jobs:
         run: mise run build-all
 
   e2e:
-    # kuberes against a kind cluster with metrics-server: lines, JSON and
-    # the pages of kuberes serve.
+    # kuberes against a kind cluster with metrics-server and Prometheus:
+    # lines, JSON, recommendations and the pages of kuberes serve.
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -95,3 +95,21 @@ jobs:
 
       - name: End-to-end test (mise run e2e)
         run: mise run e2e
+
+  betterleaks:
+    # Scans all files for secrets: the pre-commit hook only sees staged
+    # changes. A job of CI, so a finding blocks the release.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Installs only betterleaks, at the version pinned in mise.toml.
+      - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+        with:
+          install_args: betterleaks
+
+      - name: Scan all files
+        run: betterleaks dir . --config .betterleaks.toml --redact --no-banner

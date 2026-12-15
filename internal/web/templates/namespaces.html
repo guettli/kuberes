@@ -1,6 +1,7 @@
 {{define "content"}}
 <h1>Namespaces</h1>
-<p class="help">Sums over the running pods: each container's value times its running pods. REC is the recommended request.</p>
+<p class="help">Sums over the pods (running or pending): each container's value times its pods.
+Rec is the sum of the requests after applying the recommendations: a container without a recommendation counts with its request.</p>
 <div class="scroll"><table>
 <thead>
 <tr><th rowspan="2">Namespace</th><th rowspan="2" class="n">Workloads</th><th rowspan="2" class="n">Pods</th>

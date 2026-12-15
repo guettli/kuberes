@@ -3,19 +3,21 @@
 # `mise run check` runs the checks of CI (`mise tasks` lists all). Versions
 # are updated by Renovate.
 [tools]
-go = "1.27.4"
+go = "1.27.5"
 golangci-lint = "2.15.0"
 # pre-commit replacement, runs prek.toml.
 prek = "0.5.11"
 betterleaks = "1.10.1"
 shellcheck = "0.11.0"
 actionlint = "1.7.12"
+# The go backend builds it with the go above.
+"go:golang.org/x/vuln/cmd/govulncheck" = "1.10.0"
 # hack/e2e.sh: a kind cluster.
 kind = "0.33.0"
 kubectl = "1.36.1"
 
 [tasks.check]
-description = "The checks of CI except e2e: tests, release builds, lint"
+description = "The checks of CI except e2e: tests, release builds, lint, govulncheck"
 run = ["mise run test", "mise run build-all", "mise run lint"]
 
 [tasks.test]
@@ -31,7 +33,9 @@ done
 '''
 
 [tasks.lint]
-description = "The hooks of prek.toml: golangci-lint, go mod tidy, actionlint, shellcheck, ..."
+description = "The hooks of prek.toml except the tests: golangci-lint, govulncheck, go mod tidy, actionlint, shellcheck, ..."
+# The tests have their own task and CI job.
+env = { SKIP = "go-test" }
 run = "prek run --all-files --show-diff-on-failure"
 
 [tasks.fmt]

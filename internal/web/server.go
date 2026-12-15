@@ -8,9 +8,12 @@ import (
 	"fmt"
 	"html/template"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/guettli/kuberes/internal/output"
@@ -25,17 +28,23 @@ type ScanFunc func(ctx context.Context) (*scan.Report, error)
 
 // Server serves the latest report and rescans on request.
 type Server struct {
+	// ctx of the scans of the Rescan button.
+	ctx   context.Context //nolint:containedctx // lives as long as the server.
 	scan  ScanFunc
 	pages map[string]*template.Template
 
-	mu       sync.RWMutex
-	report   *scan.Report
-	scanErr  error
+	mu      sync.RWMutex
+	report  *scan.Report
+	scanErr error
+
+	// scanning is held during a scan; running tells the pages.
 	scanning sync.Mutex
+	running  atomic.Bool
 }
 
-// New returns a server without a report: call Refresh.
-func New(scanFn ScanFunc) (*Server, error) {
+// New returns a server without a report: call Refresh. Scans of the Rescan
+// button run with ctx.
+func New(ctx context.Context, scanFn ScanFunc) (*Server, error) {
 	funcs := template.FuncMap{
 		"cpu":     scan.FormatCPU,
 		"mem":     scan.FormatMemory,
@@ -57,7 +66,7 @@ func New(scanFn ScanFunc) (*Server, error) {
 		pages[name] = t
 	}
 
-	return &Server{scan: scanFn, pages: pages}, nil
+	return &Server{ctx: ctx, scan: scanFn, pages: pages}, nil
 }
 
 func signed(v int64, format func(int64) string) string {
@@ -79,16 +88,28 @@ func (s *Server) Refresh(ctx context.Context) error {
 	s.scanning.Lock()
 	defer s.scanning.Unlock()
 
-	report, err := s.scan(ctx)
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.running.Store(true)
 
-	s.scanErr = err
-	if err == nil {
-		s.report = report
+	return s.doScan(ctx)
+}
+
+// Rescan starts a scan in the background, unless one is running.
+func (s *Server) Rescan() {
+	if !s.scanning.TryLock() {
+		return
 	}
 
-	return err
+	// Before the goroutine: the page of the redirect says "Scanning".
+	s.running.Store(true)
+
+	go func() {
+		defer s.scanning.Unlock()
+
+		err := s.doScan(s.ctx)
+		if err != nil {
+			slog.Error("scan failed", "error", err)
+		}
+	}()
 }
 
 // RefreshEvery rescans until the context is done.
@@ -101,10 +122,7 @@ func (s *Server) RefreshEvery(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			err := s.Refresh(ctx)
-			if err != nil {
-				slog.Error("scan failed", "error", err)
-			}
+			s.Rescan()
 		}
 	}
 }
@@ -119,7 +137,31 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /report.json", s.withReport(s.reportJSON))
 	mux.HandleFunc("POST /refresh", s.refresh)
 
-	return mux
+	// Only a form of this server may start a scan, not one of another site
+	// (CSRF): rejects a POST with Sec-Fetch-Site cross-site or same-site,
+	// or with an Origin of another host.
+	return http.NewCrossOriginProtection().Handler(mux)
+}
+
+// LocalhostOnly answers only requests for localhost or a loopback address,
+// against DNS rebinding: a web site whose name resolves to 127.0.0.1 must
+// not read the report. Use it if the server listens on a loopback address.
+func LocalhostOnly(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.Host)
+		if err != nil {
+			host = r.Host // no port
+		}
+
+		ip := net.ParseIP(strings.Trim(host, "[]"))
+		if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			http.Error(w, "kuberes serves only localhost, not "+r.Host, http.StatusMisdirectedRequest)
+
+			return
+		}
+
+		h.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) current() (*scan.Report, error) {
@@ -134,6 +176,8 @@ type page struct {
 	Report *scan.Report
 	// ScanError of the last scan, the report is older.
 	ScanError error
+	// Scanning: a scan runs, the page reloads itself.
+	Scanning bool
 	// Path of the page, where the refresh button returns to.
 	Path  string
 	Title string
@@ -144,18 +188,25 @@ type handler func(w http.ResponseWriter, r *http.Request, p *page)
 
 func (s *Server) withReport(h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		scanning := s.running.Load()
+
 		report, err := s.current()
 		if report == nil {
 			if err == nil {
 				err = fmt.Errorf("no scan yet")
 			}
 
-			s.render(w, http.StatusServiceUnavailable, "error", &page{Path: r.URL.Path, Title: "Scan failed", ScanError: err})
+			title := "Scan failed"
+			if scanning {
+				title, err = "Scanning", nil
+			}
+
+			s.render(w, http.StatusServiceUnavailable, "error", &page{Path: r.URL.Path, Title: title, ScanError: err, Scanning: scanning})
 
 			return
 		}
 
-		h(w, r, &page{Report: report, ScanError: err, Path: r.URL.RequestURI()})
+		h(w, r, &page{Report: report, ScanError: err, Scanning: scanning, Path: r.URL.RequestURI()})
 	}
 }
 
@@ -252,16 +303,36 @@ func (s *Server) reportJSON(w http.ResponseWriter, _ *http.Request, p *page) {
 }
 
 func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
-	err := s.Refresh(r.Context())
-	if err != nil {
-		slog.Error("scan failed", "error", err)
+	s.Rescan()
+	http.Redirect(w, r, localPath(r.FormValue("back")), http.StatusSeeOther) //nolint:gosec // localPath allows only paths of this server.
+}
+
+// localPath returns back if it is a path of this server, else "/".
+func localPath(back string) string {
+	// url.Parse rejects control characters: a browser drops a tab, so
+	// "/\t/evil.example" would become "//evil.example".
+	u, err := url.Parse(back)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil ||
+		!strings.HasPrefix(back, "/") || strings.HasPrefix(back, "//") || strings.Contains(back, `\`) {
+		return "/"
 	}
 
-	back := r.FormValue("back")
-	// Only a path of this server.
-	if !strings.HasPrefix(back, "/") || strings.HasPrefix(back, "//") || strings.Contains(back, `\`) {
-		back = "/"
+	return u.RequestURI()
+}
+
+// doScan scans; the caller holds s.scanning and has set s.running.
+func (s *Server) doScan(ctx context.Context) error {
+	defer s.running.Store(false)
+
+	report, err := s.scan(ctx)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.scanErr = err
+	if err == nil {
+		s.report = report
 	}
 
-	http.Redirect(w, r, back, http.StatusSeeOther) //nolint:gosec // back is a path of this server, checked above.
+	return err
 }

@@ -112,8 +112,9 @@ func (inv *inventory) addNamespace(ctx context.Context, kube kubernetes.Interfac
 		inv.add(c.Namespace, kindCronJob, c.Name, &c.Spec.JobTemplate.Spec.Template.Spec)
 	}
 
-	// A ReplicaSet of a Deployment and a Job of a CronJob are not workloads
-	// of their own: their pods belong to the Deployment or CronJob.
+	// A ReplicaSet or a Job with a controller is no workload of its own: its
+	// pods belong to the controller, for example a Deployment, a CronJob or
+	// an Argo Rollout.
 	parent := map[key]key{}
 
 	replicaSets, err := apps.ReplicaSets(ns).List(ctx, opts)
@@ -125,8 +126,8 @@ func (inv *inventory) addNamespace(ctx context.Context, kube kubernetes.Interfac
 		r := &replicaSets.Items[i]
 
 		k := key{r.Namespace, kindReplicaSet, r.Name}
-		if owner := metav1.GetControllerOf(r); owner != nil && owner.Kind == kindDeployment {
-			parent[k] = key{r.Namespace, kindDeployment, owner.Name}
+		if owner := metav1.GetControllerOf(r); owner != nil {
+			parent[k] = key{r.Namespace, owner.Kind, owner.Name}
 			continue
 		}
 
@@ -142,8 +143,8 @@ func (inv *inventory) addNamespace(ctx context.Context, kube kubernetes.Interfac
 		j := &jobs.Items[i]
 
 		k := key{j.Namespace, kindJob, j.Name}
-		if owner := metav1.GetControllerOf(j); owner != nil && owner.Kind == kindCronJob {
-			parent[k] = key{j.Namespace, kindCronJob, owner.Name}
+		if owner := metav1.GetControllerOf(j); owner != nil {
+			parent[k] = key{j.Namespace, owner.Kind, owner.Name}
 			continue
 		}
 
@@ -162,10 +163,10 @@ func (inv *inventory) addNamespace(ctx context.Context, kube kubernetes.Interfac
 	return nil
 }
 
-// addPod assigns a running pod to its workload. A pod without a controller,
-// or a static pod (controller: its Node), is a workload of its own. A pod of
-// a controller of another kind (for example an Argo Rollout) makes that
-// controller a workload.
+// addPod assigns a running or pending pod to its workload. A pod without a
+// controller, or a static pod (controller: its Node), is a workload of its
+// own. A controller of another kind (for example an Argo Rollout, also via
+// its ReplicaSet) becomes a workload with the pod spec of its first pod.
 func (inv *inventory) addPod(pod *corev1.Pod, parent map[key]key) {
 	if pod.Status.Phase != corev1.PodRunning && pod.Status.Phase != corev1.PodPending {
 		return
@@ -232,16 +233,27 @@ func resourcesOf(list corev1.ResourceList) Resources {
 	return r
 }
 
+// safe is the alphabet of the random suffix of a pod name and of the
+// pod-template-hash (k8s.io/apimachinery/pkg/util/rand): no vowels, so
+// web-migrate-x7k2p (Job web-migrate) is no pod of Deployment web.
+const safe = `[bcdfghjklmnpqrstvwxz2456789]`
+
 // suffixPattern: a name plus the random suffix of a pod.
-const suffixPattern = `^%s-[a-z0-9]{5}$`
+const suffixPattern = `^%s-` + safe + `{5}$`
+
+// hashPattern: the pod-template-hash of a ReplicaSet of a Deployment, the
+// decimal digits of a uint32 mapped to the safe alphabet.
+const hashPattern = `[4-9bcdf]{1,10}`
 
 // Pod names of the controllers, for pods of the history which no longer
-// run. The hash of a ReplicaSet and the suffix of a pod have no dash.
+// run. Workloads of other kinds count only their current pods. The API
+// server cuts a generated name to 63 characters: the pods of a workload
+// with a name longer than about 45 characters do not match.
 var podNamePatterns = map[string]string{
-	kindDeployment:  `^%s-[a-z0-9]+-[a-z0-9]{5}$`,
+	kindDeployment:  `^%s-` + hashPattern + `-` + safe + `{5}$`,
 	kindStatefulSet: `^%s-[0-9]+$`,
 	kindDaemonSet:   suffixPattern,
-	kindCronJob:     `^%s-[0-9]+-[a-z0-9]{5}$`,
+	kindCronJob:     `^%s-[0-9]+-` + safe + `{5}$`,
 	kindJob:         suffixPattern,
 	kindReplicaSet:  suffixPattern,
 }

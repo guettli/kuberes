@@ -5,7 +5,8 @@
 // Weekly, grouped, 14 days after a release, no automerge. Coverage: Go
 // modules (go.mod), the toolchain patch releases, GitHub Actions (pinned by
 // commit SHA), the tools of mise.toml, the pre-commit-hooks rev in prek.toml
-// and the `# renovate:` versions in hack/ (metrics-server of the e2e test).
+// and the `# renovate:` versions in hack/ (metrics-server and Prometheus of
+// the e2e test).
 // Every merge to main is released (auto-release.yml).
 {
   $schema: "https://docs.renovatebot.com/renovate-schema.json",

@@ -1,7 +1,7 @@
 name: Auto Release
 
 # Releases a commit of main only after CI passed for it, so a failing check
-# (tests, lint, e2e) blocks the release, and no release tag exists
+# (tests, lint, e2e, betterleaks) blocks the release, and no release tag exists
 # while CI checks the commit.
 on:
   workflow_run:
@@ -135,7 +135,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ steps.check.outputs.new_tag }}" \
-            --title "${{ steps.check.outputs.new_tag }}" \
+          tag="${{ steps.check.outputs.new_tag }}"
+          # A hand-pushed tag like v1.2.0-rc.1 is a pre-release.
+          prerelease=()
+          case "$tag" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$tag" \
+            --title "$tag" \
             --generate-notes \
+            "${prerelease[@]}" \
             "$RUNNER_TEMP"/dist/*
