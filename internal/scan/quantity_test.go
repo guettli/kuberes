@@ -25,6 +25,7 @@ func TestFormatMemory(t *testing.T) {
 		1_000_000_000:    "954Mi",
 		300*mebi + 1:     "301Mi",
 		20*mebi + 4*kibi: "21Mi",
+		10180 * kibi:     "10Mi",
 	} {
 		if got := FormatMemory(in); got != want {
 			t.Errorf("FormatMemory(%d) = %q, want %q", in, got, want)

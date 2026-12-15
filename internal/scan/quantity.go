@@ -26,7 +26,7 @@ func FormatCPU(millis int64) string {
 }
 
 // FormatMemory formats bytes with a binary suffix: exact if the amount is a
-// multiple of Ki, else rounded up to Mi. Unset is "-".
+// multiple of Mi (or Ki below 1Mi), else rounded up to Mi. Unset is "-".
 func FormatMemory(b int64) string {
 	switch {
 	case b == Unset:
@@ -39,7 +39,7 @@ func FormatMemory(b int64) string {
 		return strconv.FormatInt(b/gibi, 10) + "Gi"
 	case b%mebi == 0:
 		return strconv.FormatInt(b/mebi, 10) + "Mi"
-	case b%kibi == 0 && b < 10*mebi:
+	case b%kibi == 0 && b < mebi:
 		return strconv.FormatInt(b/kibi, 10) + "Ki"
 	default:
 		return strconv.FormatInt(ceilDiv(b, mebi), 10) + "Mi"
