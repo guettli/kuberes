@@ -1,0 +1,19 @@
+{{define "content"}}
+<h1>All containers</h1>
+<p class="help">Sort by <a href="/containers">name</a>, by <a href="/containers?sort=cpu">CPU saving</a> or by <a href="/containers?sort=mem">memory saving</a>:
+(request − recommendation) × running pods. A negative saving is a request below the recommendation.</p>
+<div class="scroll"><table>
+<thead>
+<tr><th rowspan="2">Namespace</th><th rowspan="2">Workload</th><th rowspan="2">Container</th><th rowspan="2" class="n">Pods</th>
+<th colspan="5" class="group">CPU</th><th colspan="5" class="group">Memory</th></tr>
+<tr><th class="n l">Request</th><th class="n">Rec</th><th class="n">Limit</th><th class="n">Usage</th><th class="n">{{if eq .Data.Sort "cpu"}}<b>Saving ↓</b>{{else}}<a href="/containers?sort=cpu">Saving</a>{{end}}</th>
+<th class="n l">Request</th><th class="n">Rec</th><th class="n">Limit</th><th class="n">Usage</th><th class="n">{{if eq .Data.Sort "mem"}}<b>Saving ↓</b>{{else}}<a href="/containers?sort=mem">Saving</a>{{end}}</th></tr>
+</thead>
+<tbody>
+{{range .Data.Rows}}<tr><td><a href="/ns/{{.Namespace}}">{{.Namespace}}</a></td><td><a href="/ns/{{.Namespace}}/{{.Kind}}/{{.Name}}">{{.Kind}}/{{.Name}}</a></td><td>{{.Container.Name}}</td><td class="n">{{.Pods}}</td>
+<td class="n l s-{{.CPUStatus}}">{{cpu .Requests.CPU}}</td><td class="n">{{cpu .RecommendedRequests.CPU}}</td><td class="n">{{cpu .Limits.CPU}}</td><td class="n">{{cpu .Usage.CPU}}</td><td class="n">{{cpuDiff .CPUSaving}}</td>
+<td class="n l s-{{.MemStatus}}">{{mem .Requests.Memory}}</td><td class="n">{{mem .RecommendedRequests.Memory}}</td><td class="n">{{mem .Limits.Memory}}</td><td class="n">{{mem .Usage.Memory}}</td><td class="n">{{memDiff .MemSaving}}</td></tr>
+{{else}}<tr><td colspan="14">No containers.</td></tr>{{end}}
+</tbody>
+</table></div>
+{{end}}

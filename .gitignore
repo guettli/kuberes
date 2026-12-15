@@ -1,0 +1,7 @@
+/kuberes
+/dist
+.direnv
+.env
+tmp
+# Claude Code state (agent worktrees, settings)
+.claude/

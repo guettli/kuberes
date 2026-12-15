@@ -1,0 +1,69 @@
+// Renovate config. Renovate runs self-hosted from guettli/gitops
+// (.github/workflows/renovate.yml, job renovate-kuberes), in a job of its own
+// with an empty command allowlist: no postUpgradeTasks.
+//
+// Weekly, grouped, 14 days after a release, no automerge. Coverage: Go
+// modules (go.mod), the toolchain patch releases, GitHub Actions (pinned by
+// commit SHA), the tools of mise.toml, the pre-commit-hooks rev in prek.toml
+// and the `# renovate:` versions in hack/ (metrics-server of the e2e test).
+// Every merge to main is released (auto-release.yml).
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["config:recommended", "helpers:pinGitHubActionDigests"],
+  timezone: "Europe/Berlin",
+  schedule: ["before 6am on monday"],
+  // Dependabot's cooldown.default-days: 14.
+  minimumReleaseAge: "14 days",
+  prConcurrentLimit: 5,
+  postUpdateOptions: ["gomodTidy"],
+  customManagers: [
+    {
+      // repo = "https://github.com/pre-commit/pre-commit-hooks" and the
+      // rev = "v5.0.0" below it. Renovate's pre-commit manager does not
+      // read prek.toml.
+      customType: "regex",
+      managerFilePatterns: ["/^prek\\.toml$/"],
+      matchStrings: [
+        'repo = "https://github\\.com/(?<depName>[^"]+)"\\nrev = "(?<currentValue>[^"]+)"',
+      ],
+      datasourceTemplate: "github-tags",
+    },
+    {
+      // # renovate: datasource=github-releases depName=kubernetes-sigs/metrics-server
+      // metrics_server_version=v0.9.1
+      customType: "regex",
+      managerFilePatterns: ["/^hack/.+\\.sh$/"],
+      matchStrings: [
+        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)\\n[a-z_]+=(?<currentValue>\\S+)",
+      ],
+    },
+  ],
+  packageRules: [
+    {
+      // The go line of go.mod is the minimum Go version for users of the
+      // module: raise it deliberately. The Go of development, CI and the
+      // release binaries is the go of mise.toml.
+      matchManagers: ["gomod"],
+      matchDepTypes: ["golang"],
+      enabled: false,
+    },
+    {
+      matchManagers: ["gomod"],
+      matchPackageNames: ["k8s.io/**", "sigs.k8s.io/**"],
+      groupName: "kubernetes",
+    },
+    {
+      matchManagers: ["gomod"],
+      matchPackageNames: ["golang.org/x/**"],
+      groupName: "golang.org/x",
+    },
+    {
+      matchManagers: ["github-actions"],
+      groupName: "actions",
+    },
+    {
+      matchManagers: ["mise", "custom.regex"],
+      groupName: "tools",
+    },
+  ],
+}

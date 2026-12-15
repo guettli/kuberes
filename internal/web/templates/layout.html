@@ -1,0 +1,75 @@
+{{define "layout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · kuberes</title>
+<style>
+:root {
+  --bg: #fafaf9; --fg: #1c1917; --muted: #78716c; --line: #e7e5e4; --head: #f5f5f4;
+  --link: #1d4ed8; --over: #b45309; --over-bg: #fef3c7; --under: #b91c1c; --under-bg: #fee2e2;
+  --ok: #15803d; --ok-bg: #dcfce7; --missing: #6d28d9; --missing-bg: #ede9fe;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1c1917; --fg: #f5f5f4; --muted: #a8a29e; --line: #44403c; --head: #292524;
+    --link: #93c5fd; --over: #fcd34d; --over-bg: #422006; --under: #fca5a5; --under-bg: #450a0a;
+    --ok: #86efac; --ok-bg: #052e16; --missing: #c4b5fd; --missing-bg: #2e1065;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 16px 24px 48px; background: var(--bg); color: var(--fg);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+header { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: baseline; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+header .brand { font-weight: 700; font-size: 18px; }
+header nav { display: flex; gap: 16px; }
+header form { margin-left: auto; }
+.meta { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+.meta span + span::before { content: " · "; }
+.warn { margin: 12px 0; padding: 8px 12px; border-left: 3px solid var(--over); background: var(--over-bg); }
+.error { border-left-color: var(--under); background: var(--under-bg); }
+h1 { font-size: 20px; margin: 20px 0 4px; }
+.crumbs { color: var(--muted); font-size: 13px; }
+p.help { color: var(--muted); max-width: 70em; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; margin: 12px 0; min-width: 100%; }
+th, td { padding: 4px 10px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+th { background: var(--head); font-weight: 600; position: sticky; top: 0; }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+tr.total td { font-weight: 600; border-top: 2px solid var(--line); }
+th.group { text-align: center; border-left: 1px solid var(--line); }
+td.l, th.l { border-left: 1px solid var(--line); }
+.badge { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 12px; margin-right: 2px; }
+.b-over { color: var(--over); background: var(--over-bg); }
+.b-under { color: var(--under); background: var(--under-bg); }
+.b-ok { color: var(--ok); background: var(--ok-bg); }
+.b-missing { color: var(--missing); background: var(--missing-bg); }
+td.s-over { color: var(--over); }
+td.s-under { color: var(--under); }
+td.s-missing { color: var(--missing); }
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+pre { background: var(--head); padding: 8px 12px; overflow-x: auto; border-radius: 4px; }
+button { font: inherit; padding: 2px 10px; cursor: pointer; }
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="/">kuberes</a>
+  <nav><a href="/">Namespaces</a><a href="/containers">All containers</a><a href="/report.json">JSON</a></nav>
+  <form method="post" action="/refresh"><input type="hidden" name="back" value="{{.Path}}"><button type="submit">Rescan</button></form>
+</header>
+{{with .Report}}<p class="meta">
+  <span>context <b>{{if .Context}}{{.Context}}{{else}}?{{end}}</b></span>
+  <span>usage: <b>{{.Source}}</b>{{if .SourceDetail}} ({{.SourceDetail}}){{end}}</span>
+  {{if eq .Source "prometheus"}}<span>history {{days .History}}, CPU p{{.CPUPercentile}}, memory max +{{.MemoryBuffer}}%</span>{{end}}
+  <span>scanned {{time .ScannedAt}}</span>
+</p>
+{{range .Warnings}}<div class="warn">{{.}}</div>{{end}}{{end}}
+{{with .ScanError}}<div class="warn error">Last scan failed{{if $.Report}}, showing the previous one{{end}}: {{.}}</div>{{end}}
+{{template "content" .}}
+</body>
+</html>{{end}}
+{{define "badges"}}{{range .}}<span class="badge b-{{.}}">{{.}}</span>{{end}}{{end}}
+{{define "status"}}{{if .}}<span class="badge b-{{.}}">{{.}}</span>{{end}}{{end}}

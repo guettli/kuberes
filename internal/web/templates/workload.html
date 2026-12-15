@@ -1,0 +1,23 @@
+{{define "content"}}{{$w := .Data.Workload}}
+<div class="crumbs"><a href="/">Namespaces</a> / <a href="/ns/{{$w.Namespace}}">{{$w.Namespace}}</a> /</div>
+<h1>{{$w.Kind}}/{{$w.Name}}</h1>
+<p class="help">Values per container (one pod). Usage is the maximum over the pods of the workload.
+Recommendation: CPU request = usage percentile, no CPU limit; memory request = limit = maximum + buffer.</p>
+<div class="scroll"><table>
+<thead>
+<tr><th rowspan="2">Container</th><th colspan="5" class="group">CPU</th><th colspan="5" class="group">Memory</th></tr>
+<tr><th class="n l">Request</th><th class="n">Rec</th><th class="n">Limit</th><th class="n">Usage</th><th>Status</th>
+<th class="n l">Request</th><th class="n">Rec</th><th class="n">Limit</th><th class="n">Usage</th><th>Status</th></tr>
+</thead>
+<tbody>
+{{range .Data.Rows}}<tr><td>{{.Container.Name}}</td>
+<td class="n l s-{{.CPUStatus}}">{{cpu .Requests.CPU}}</td><td class="n">{{cpu .RecommendedRequests.CPU}}</td><td class="n">{{cpu .Limits.CPU}}</td><td class="n">{{cpu .Usage.CPU}}</td><td>{{template "status" .CPUStatus}}</td>
+<td class="n l s-{{.MemStatus}}">{{mem .Requests.Memory}}</td><td class="n">{{mem .RecommendedRequests.Memory}}</td><td class="n">{{mem .Limits.Memory}}</td><td class="n">{{mem .Usage.Memory}}</td><td>{{template "status" .MemStatus}}</td></tr>
+{{end}}
+</tbody>
+</table></div>
+{{range .Data.Rows}}{{if .Kubectl}}<h2 style="font-size:15px">Apply the recommendation of {{.Container.Name}}</h2>
+<pre>{{.Kubectl}}</pre>{{if ne .Limits.CPU -1}}<p class="help">The container has a CPU limit of {{cpu .Limits.CPU}}: kubectl set resources cannot remove it, edit the manifest.</p>{{end}}{{end}}{{end}}
+<h2 style="font-size:15px">Running pods ({{len $w.Pods}})</h2>
+{{if $w.Pods}}<ul>{{range $w.Pods}}<li><code>{{.}}</code></li>{{end}}</ul>{{else}}<p class="help">None.</p>{{end}}
+{{end}}

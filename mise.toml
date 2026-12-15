@@ -1,0 +1,47 @@
+# Tools and tasks of development and CI, the same versions locally and in CI
+# (jdx/mise-action). `mise install`, then `prek install` for the git hook.
+# `mise run check` runs the checks of CI (`mise tasks` lists all). Versions
+# are updated by Renovate.
+[tools]
+go = "1.27.4"
+golangci-lint = "2.15.0"
+# pre-commit replacement, runs prek.toml.
+prek = "0.5.11"
+betterleaks = "1.10.1"
+shellcheck = "0.11.0"
+actionlint = "1.7.12"
+# hack/e2e.sh: a kind cluster.
+kind = "0.33.0"
+kubectl = "1.36.1"
+
+[tasks.check]
+description = "The checks of CI except e2e: tests, release builds, lint"
+run = ["mise run test", "mise run build-all", "mise run lint"]
+
+[tasks.test]
+description = "Go tests with the race detector"
+run = "go test -race ./..."
+
+[tasks.build-all]
+description = "Build the targets of the release"
+run = '''
+for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+  CGO_ENABLED=0 GOOS=${target%/*} GOARCH=${target#*/} go build -trimpath -o /dev/null . || exit 1
+done
+'''
+
+[tasks.lint]
+description = "The hooks of prek.toml: golangci-lint, go mod tidy, actionlint, shellcheck, ..."
+run = "prek run --all-files --show-diff-on-failure"
+
+[tasks.fmt]
+description = "Format the Go code"
+run = "golangci-lint fmt"
+
+[tasks.e2e]
+description = "kuberes against a kind cluster (needs docker): hack/e2e.sh"
+run = "hack/e2e.sh"
+
+[tasks.serve]
+description = "kuberes serve against the current kubeconfig context"
+run = "go run . serve"

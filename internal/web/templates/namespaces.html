@@ -1,0 +1,20 @@
+{{define "content"}}
+<h1>Namespaces</h1>
+<p class="help">Sums over the running pods: each container's value times its running pods. REC is the recommended request.</p>
+<div class="scroll"><table>
+<thead>
+<tr><th rowspan="2">Namespace</th><th rowspan="2" class="n">Workloads</th><th rowspan="2" class="n">Pods</th>
+<th colspan="3" class="group">CPU</th><th colspan="3" class="group">Memory</th></tr>
+<tr><th class="n l">Requests</th><th class="n">Rec</th><th class="n">Usage</th><th class="n l">Requests</th><th class="n">Rec</th><th class="n">Usage</th></tr>
+</thead>
+<tbody>
+{{range .Data.Rows}}<tr><td><a href="/ns/{{.Name}}">{{.Name}}</a></td><td class="n">{{.Workloads}}</td><td class="n">{{.Pods}}</td>
+<td class="n l">{{cpu .CPUReq}}</td><td class="n">{{cpu .CPURec}}</td><td class="n">{{cpu .CPUUse}}</td>
+<td class="n l">{{mem .MemReq}}</td><td class="n">{{mem .MemRec}}</td><td class="n">{{mem .MemUse}}</td></tr>
+{{else}}<tr><td colspan="9">No workloads.</td></tr>{{end}}
+{{with .Data.All}}<tr class="total"><td>All</td><td class="n">{{.Workloads}}</td><td class="n">{{.Pods}}</td>
+<td class="n l">{{cpu .CPUReq}}</td><td class="n">{{cpu .CPURec}}</td><td class="n">{{cpu .CPUUse}}</td>
+<td class="n l">{{mem .MemReq}}</td><td class="n">{{mem .MemRec}}</td><td class="n">{{mem .MemUse}}</td></tr>{{end}}
+</tbody>
+</table></div>
+{{end}}
