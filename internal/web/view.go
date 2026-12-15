@@ -36,8 +36,10 @@ func status(request, recommended int64) string {
 	}
 }
 
-// totals are sums over containers, each value times the running pods. A
-// sum is Unset if no container has a value.
+// totals are sums over containers, each value times the pods. A sum is
+// Unset if no container has a value. CPURec and MemRec are the requests
+// after applying the recommendations: a container without a recommendation
+// counts with its request, so CPUReq and CPURec compare the same containers.
 type totals struct {
 	Pods                                           int
 	CPUReq, CPURec, CPUUse, MemReq, MemRec, MemUse int64
@@ -61,6 +63,14 @@ func addTo(dst *int64, v int64, pods int) {
 	*dst += v * int64(pods)
 }
 
+func orElse(v, fallback int64) int64 {
+	if v == scan.Unset {
+		return fallback
+	}
+
+	return v
+}
+
 func (t *totals) addWorkload(w *scan.Workload) {
 	pods := len(w.Pods)
 	t.Pods += pods
@@ -68,10 +78,10 @@ func (t *totals) addWorkload(w *scan.Workload) {
 	for i := range w.Containers {
 		c := &w.Containers[i]
 		addTo(&t.CPUReq, c.Requests.CPU, pods)
-		addTo(&t.CPURec, c.RecommendedRequests.CPU, pods)
+		addTo(&t.CPURec, orElse(c.RecommendedRequests.CPU, c.Requests.CPU), pods)
 		addTo(&t.CPUUse, c.Usage.CPU, pods)
 		addTo(&t.MemReq, c.Requests.Memory, pods)
-		addTo(&t.MemRec, c.RecommendedRequests.Memory, pods)
+		addTo(&t.MemRec, orElse(c.RecommendedRequests.Memory, c.Requests.Memory), pods)
 		addTo(&t.MemUse, c.Usage.Memory, pods)
 	}
 }

@@ -102,7 +102,16 @@ func cluster() []runtime.Object {
 		runningPod("ops", "backup-29000000-xyz12", controller("Job", "backup-29000000"), backupSpec),
 		runningPod("ops", "debug", nil, plain),
 		runningPod("kube-system", "etcd-node1", controller("Node", "node1"), plain),
-		runningPod("ops", "canary-5f6d7c8b9-qwert", controller("Rollout", "canary"), plain),
+		// Argo Rollouts: the pods belong to a ReplicaSet of the Rollout.
+		&appsv1.ReplicaSet{
+			Namespace: "ops", Name: "canary-5f6d7c8b9", OwnerReferences: controller("Rollout", "canary"),
+			Spec: appsv1.ReplicaSetSpec{Template: corev1.PodTemplateSpec{Spec: plain}},
+		},
+		&appsv1.ReplicaSet{
+			Namespace: "ops", Name: "canary-6c7d8f9b4", OwnerReferences: controller("Rollout", "canary"),
+			Spec: appsv1.ReplicaSetSpec{Template: corev1.PodTemplateSpec{Spec: plain}},
+		},
+		runningPod("ops", "canary-5f6d7c8b9-qwxzt", controller("ReplicaSet", "canary-5f6d7c8b9"), plain),
 		&corev1.Pod{
 			Namespace: "ops", Name: "done",
 			Spec:   plain,
@@ -206,7 +215,7 @@ func fakePrometheus(t *testing.T, cpu, mem []promSeries) *httptest.Server {
 		if strings.Contains(q, "container_cpu_usage_seconds_total") {
 			series = cpu
 
-			if !strings.Contains(q, "quantile_over_time(0.9,") || !strings.Contains(q, "[604800s:1m]") {
+			if !strings.Contains(q, "quantile_over_time(0.9,") || !strings.Contains(q, "[604800s:300s]") {
 				t.Errorf("unexpected CPU query %s", q)
 			}
 		}
@@ -235,7 +244,7 @@ func TestCollectPrometheus(t *testing.T) {
 		[]promSeries{
 			{"shop", "web-7d9f8b6c5d-abcde", "app", 0.1201},
 			// A pod of an older ReplicaSet: matched by name.
-			{"shop", "web-5c4b3a2918-zzzzz", "app", 0.3},
+			{"shop", "web-5c4b6d7f89-zzwxq", "app", 0.3},
 			{"shop", "web-7d9f8b6c5d-abcde", "proxy", 0.001},
 			{"shop", "db-0", "postgres", 1.5},
 			{"ops", "unknown-pod", "x", 9},
@@ -310,6 +319,40 @@ func TestCollectPrometheusEmpty(t *testing.T) {
 	_, err := Collect(t.Context(), Clients{Kube: kube}, &Options{Prometheus: &HTTPQuerier{URL: prom.URL}, History: 7 * 24 * time.Hour, CPUPercentile: 90})
 	if err == nil || !strings.Contains(err.Error(), "cAdvisor") {
 		t.Fatalf("error %v", err)
+	}
+}
+
+func TestCollectPrometheusEmptyNamespace(t *testing.T) {
+	t.Parallel()
+
+	prom := fakePrometheus(t, nil, nil)
+	kube := fake.NewClientset(cluster()...)
+
+	report, err := Collect(t.Context(), Clients{Kube: kube}, &Options{
+		Namespaces: []string{"ops"},
+		Prometheus: &HTTPQuerier{URL: prom.URL}, History: 7 * 24 * time.Hour, CPUPercentile: 90,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if report.Source != SourcePrometheus || len(report.Warnings) != 1 || !strings.Contains(report.Warnings[0], "of the namespaces ops") {
+		t.Errorf("source %s, warnings %v", report.Source, report.Warnings)
+	}
+}
+
+func TestIsPrometheusError(t *testing.T) {
+	t.Parallel()
+
+	for body, want := range map[string]bool{
+		`{"status":"error","errorType":"bad_data","error":"parse error"}`:                                               true,
+		`{"kind":"Status","apiVersion":"v1","status":"Failure","message":"services \"p:web\" is forbidden","code":403}`: false,
+		`no endpoints available for service "p"`:                                                                        false,
+		``:                                                                                                              false,
+	} {
+		if got := isPrometheusError([]byte(body)); got != want {
+			t.Errorf("isPrometheusError(%s) = %v, want %v", body, got, want)
+		}
 	}
 }
 
@@ -402,12 +445,13 @@ func TestOwnerOfByName(t *testing.T) {
 
 	matchers := inv.podNameMatchers()
 	for pod, want := range map[string]string{
-		"web-6d4cf56db6-abcde":   "Deployment/web",
-		"web-1-abcde":            "DaemonSet/web-1",
+		"web-6d4cf56db6-x7k2p":   "Deployment/web",
+		"web-migrate-x7k2p":      "",
+		"web-1-x7k2p":            "DaemonSet/web-1",
 		"db-12":                  "StatefulSet/db",
-		"backup-29000000-ab123":  "CronJob/backup",
+		"backup-29000000-b5d2m":  "CronJob/backup",
 		"db-x":                   "",
-		"webby-6d4cf56db6-abcde": "",
+		"webby-6d4cf56db6-x7k2p": "",
 	} {
 		k, ok := inv.ownerOf("ns", pod, matchers)
 
@@ -422,12 +466,26 @@ func TestOwnerOfByName(t *testing.T) {
 	}
 }
 
+func TestSubqueryStep(t *testing.T) {
+	t.Parallel()
+
+	for history, want := range map[time.Duration]time.Duration{
+		10 * time.Minute:    15 * time.Second,
+		24 * time.Hour:      86 * time.Second,
+		14 * 24 * time.Hour: 5 * time.Minute,
+	} {
+		if got := subqueryStep(history); got != want {
+			t.Errorf("subqueryStep(%v) = %v, want %v", history, got, want)
+		}
+	}
+}
+
 func TestQueries(t *testing.T) {
 	t.Parallel()
 
 	got := CPUQuery([]string{"a", "b"}, 14*24*time.Hour, 95)
 
-	want := `max by (namespace, pod, container) (quantile_over_time(0.95, rate(container_cpu_usage_seconds_total{container!="", container!="POD", namespace=~"a|b"}[5m])[1209600s:1m]))`
+	want := `max by (namespace, pod, container) (quantile_over_time(0.95, rate(container_cpu_usage_seconds_total{container!="", container!="POD", namespace=~"a|b"}[5m])[1209600s:300s]))`
 	if got != want {
 		t.Errorf("CPUQuery:\n%s\nwant\n%s", got, want)
 	}

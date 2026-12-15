@@ -59,7 +59,7 @@ type Workload struct {
 	Namespace string `json:"namespace"`
 	Kind      string `json:"kind"`
 	Name      string `json:"name"`
-	// Pods are the names of the running pods.
+	// Pods are the names of the running and pending pods.
 	Pods       []string    `json:"pods"`
 	Containers []Container `json:"containers"`
 }
@@ -75,7 +75,9 @@ type Report struct {
 	Source  Source `json:"source"`
 	// SourceDetail says which Prometheus or why there is no usage.
 	SourceDetail string        `json:"sourceDetail"`
-	History      time.Duration `json:"history"`
+	History      time.Duration `json:"-"`
+	// HistorySeconds is History for the JSON output.
+	HistorySeconds int64 `json:"historySeconds"`
 	// CPUPercentile of the CPU usage, for example 95.
 	CPUPercentile float64 `json:"cpuPercentile"`
 	// MemoryBuffer in percent, added to the memory maximum.

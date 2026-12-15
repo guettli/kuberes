@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,10 +43,10 @@ func testReport() *scan.Report {
 	}
 }
 
-func newTestServer(t *testing.T, scanFn ScanFunc) *httptest.Server {
+func newTestServer(t *testing.T, scanFn ScanFunc) (*Server, *httptest.Server) {
 	t.Helper()
 
-	s, err := New(scanFn)
+	s, err := New(t.Context(), scanFn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +55,13 @@ func newTestServer(t *testing.T, scanFn ScanFunc) *httptest.Server {
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
 
-	return srv
+	return s, srv
+}
+
+// waitForScan waits until no scan runs.
+func waitForScan(s *Server) {
+	s.scanning.Lock()
+	s.scanning.Unlock() //nolint:staticcheck // only waits for the lock.
 }
 
 func get(t *testing.T, srv *httptest.Server, path string) (int, string) {
@@ -83,7 +90,7 @@ func get(t *testing.T, srv *httptest.Server, path string) (int, string) {
 func TestPages(t *testing.T) {
 	t.Parallel()
 
-	srv := newTestServer(t, func(context.Context) (*scan.Report, error) { return testReport(), nil })
+	_, srv := newTestServer(t, func(context.Context) (*scan.Report, error) { return testReport(), nil })
 	for _, tc := range []struct {
 		path string
 		code int
@@ -116,40 +123,55 @@ func TestPages(t *testing.T) {
 	}
 }
 
+// post returns the status code and the Location header.
+func post(t *testing.T, srv *httptest.Server, path string, form url.Values, header map[string]string) (int, string) {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	for k, v := range header {
+		req.Header.Set(k, v)
+	}
+
+	client := srv.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = resp.Body.Close()
+
+	return resp.StatusCode, resp.Header.Get("Location")
+}
+
 func TestScanError(t *testing.T) {
 	t.Parallel()
 
-	fail := false
-	srv := newTestServer(t, func(context.Context) (*scan.Report, error) {
-		if fail {
+	var fail atomic.Bool
+
+	s, srv := newTestServer(t, func(context.Context) (*scan.Report, error) {
+		if fail.Load() {
 			return nil, errors.New("cluster gone")
 		}
 
 		return testReport(), nil
 	})
-	fail = true
-	client := srv.Client()
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-	for back, want := range map[string]string{"/ns/shop": "/ns/shop", "//evil.example": "/", "https://evil.example/": "/"} {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/refresh",
-			strings.NewReader(url.Values{"back": {back}}.Encode()))
-		if err != nil {
-			t.Fatal(err)
-		}
+	fail.Store(true)
 
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != want {
-			t.Errorf("back %q: %d %q, want %q", back, resp.StatusCode, resp.Header.Get("Location"), want)
-		}
+	code, location := post(t, srv, "/refresh", url.Values{"back": {"/ns/shop"}}, nil)
+	if code != http.StatusSeeOther || location != "/ns/shop" {
+		t.Errorf("refresh: %d %q", code, location)
 	}
+
+	waitForScan(s)
 
 	code, body := get(t, srv, "/")
 	if code != 200 || !strings.Contains(body, "showing the previous one: cluster gone") {
@@ -157,9 +179,109 @@ func TestScanError(t *testing.T) {
 	}
 }
 
+func TestRefreshCrossSite(t *testing.T) {
+	t.Parallel()
+
+	_, srv := newTestServer(t, func(context.Context) (*scan.Report, error) { return testReport(), nil })
+	host := strings.TrimPrefix(srv.URL, "http://")
+
+	for _, tc := range []struct {
+		header map[string]string
+		code   int
+	}{
+		{nil, http.StatusSeeOther},
+		{map[string]string{"Sec-Fetch-Site": "same-origin"}, http.StatusSeeOther},
+		{map[string]string{"Origin": "http://" + host}, http.StatusSeeOther},
+		{map[string]string{"Sec-Fetch-Site": "cross-site"}, http.StatusForbidden},
+		{map[string]string{"Sec-Fetch-Site": "same-site"}, http.StatusForbidden},
+		{map[string]string{"Origin": "http://evil.example"}, http.StatusForbidden},
+	} {
+		code, _ := post(t, srv, "/refresh", nil, tc.header)
+		if code != tc.code {
+			t.Errorf("%v: %d, want %d", tc.header, code, tc.code)
+		}
+	}
+}
+
+func TestLocalPath(t *testing.T) {
+	t.Parallel()
+
+	for back, want := range map[string]string{
+		"/ns/shop":              "/ns/shop",
+		"/containers?sort=cpu":  "/containers?sort=cpu",
+		"":                      "/",
+		"//evil.example":        "/",
+		"/\t/evil.example":      "/",
+		"/\\evil.example":       "/",
+		"https://evil.example/": "/",
+		"evil.example":          "/",
+	} {
+		if got := localPath(back); got != want {
+			t.Errorf("localPath(%q) = %q, want %q", back, got, want)
+		}
+	}
+}
+
+func TestLocalhostOnly(t *testing.T) {
+	t.Parallel()
+
+	h := LocalhostOnly(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+
+	for host, want := range map[string]int{
+		"127.0.0.1:8080":    http.StatusOK,
+		"localhost:8080":    http.StatusOK,
+		"[::1]:8080":        http.StatusOK,
+		"localhost":         http.StatusOK,
+		"evil.example":      http.StatusMisdirectedRequest,
+		"evil.example:8080": http.StatusMisdirectedRequest,
+		"10.0.0.1:8080":     http.StatusMisdirectedRequest,
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != want {
+			t.Errorf("host %s: %d, want %d", host, rec.Code, want)
+		}
+	}
+}
+
+func TestScanningPage(t *testing.T) {
+	t.Parallel()
+
+	release := make(chan struct{})
+
+	s, err := New(t.Context(), func(context.Context) (*scan.Report, error) {
+		<-release
+
+		return testReport(), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(srv.Close)
+	s.Rescan()
+
+	code, body := get(t, srv, "/")
+	if code != http.StatusServiceUnavailable || !strings.Contains(body, "Scanning the cluster") || !strings.Contains(body, `http-equiv="refresh"`) {
+		t.Errorf("while scanning: %d\n%s", code, body)
+	}
+
+	close(release)
+	waitForScan(s)
+
+	code, body = get(t, srv, "/")
+	if code != http.StatusOK || strings.Contains(body, "Scanning the cluster") {
+		t.Errorf("after scan: %d\n%s", code, body)
+	}
+}
+
 func TestNoReport(t *testing.T) {
 	t.Parallel()
-	srv := newTestServer(t, func(context.Context) (*scan.Report, error) { return nil, errors.New("no kubeconfig") })
+	_, srv := newTestServer(t, func(context.Context) (*scan.Report, error) { return nil, errors.New("no kubeconfig") })
 
 	code, body := get(t, srv, "/")
 	if code != http.StatusServiceUnavailable || !strings.Contains(body, "no kubeconfig") {

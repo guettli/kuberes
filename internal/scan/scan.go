@@ -44,14 +44,15 @@ func Collect(ctx context.Context, clients Clients, opts *Options) (*Report, erro
 	}
 
 	report := &Report{
-		Context:       opts.Context,
-		Source:        SourceNone,
-		History:       opts.History,
-		CPUPercentile: opts.CPUPercentile,
-		MemoryBuffer:  opts.MemoryBuffer,
-		ScannedAt:     now(),
-		Workloads:     []Workload{},
-		Warnings:      []string{},
+		Context:        opts.Context,
+		Source:         SourceNone,
+		History:        opts.History,
+		HistorySeconds: int64(opts.History / time.Second),
+		CPUPercentile:  opts.CPUPercentile,
+		MemoryBuffer:   opts.MemoryBuffer,
+		ScannedAt:      now(),
+		Workloads:      []Workload{},
+		Warnings:       []string{},
 	}
 
 	inv, err := listWorkloads(ctx, clients.Kube, opts.Namespaces)
@@ -92,8 +93,12 @@ func collectUsage(ctx context.Context, clients Clients, opts *Options, inv *inve
 	}
 
 	if prom != nil {
-		err := usageFromPrometheus(ctx, inv, prom, opts)
+		warning, err := usageFromPrometheus(ctx, inv, prom, opts)
 		if err == nil {
+			if warning != "" {
+				report.Warnings = append(report.Warnings, warning)
+			}
+
 			report.Source = SourcePrometheus
 			report.SourceDetail = prom.String()
 

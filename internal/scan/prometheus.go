@@ -92,8 +92,10 @@ func (q *ServiceProxyQuerier) Query(ctx context.Context, query string) ([]byte, 
 		ProxyGet("http", q.Service, q.Port, "api/v1/query", map[string]string{"query": query}).
 		DoRaw(ctx)
 	if err != nil {
-		// The proxy returns the 400 of a bad query as an error with the body.
-		if len(body) > 0 && json.Valid(body) {
+		// The proxy returns the 400 of a bad query as an error with the
+		// body of Prometheus. Any other body is a Status of the API server
+		// (forbidden, no endpoints): err has its message.
+		if isPrometheusError(body) {
 			return body, nil
 		}
 
@@ -101,6 +103,14 @@ func (q *ServiceProxyQuerier) Query(ctx context.Context, query string) ([]byte, 
 	}
 
 	return body, nil
+}
+
+func isPrometheusError(body []byte) bool {
+	var resp struct {
+		Status string `json:"status"`
+	}
+
+	return json.Unmarshal(body, &resp) == nil && resp.Status == "error"
 }
 
 func (q *ServiceProxyQuerier) String() string {
@@ -248,11 +258,20 @@ func containerSelector(namespaces []string) string {
 	return sel
 }
 
+// subqueryStep is the resolution of the CPU percentile: about 1000 points
+// of the history, between 15s and 5m. 14 days: 4032 points per series. A
+// finer step makes the query too big for large clusters (Prometheus
+// --query.max-samples).
+func subqueryStep(history time.Duration) time.Duration {
+	return min(max(history/1000, 15*time.Second), 5*time.Minute).Truncate(time.Second)
+}
+
 // CPUQuery is the PromQL of the CPU percentile of every container, in cores.
 func CPUQuery(namespaces []string, history time.Duration, percentile float64) string {
 	return fmt.Sprintf(
-		`max by (namespace, pod, container) (quantile_over_time(%s, rate(container_cpu_usage_seconds_total{%s}[5m])[%s:1m]))`,
-		strconv.FormatFloat(percentile/100, 'f', -1, 64), containerSelector(namespaces), promDuration(history))
+		`max by (namespace, pod, container) (quantile_over_time(%s, rate(container_cpu_usage_seconds_total{%s}[5m])[%s:%s]))`,
+		strconv.FormatFloat(percentile/100, 'f', -1, 64), containerSelector(namespaces),
+		promDuration(history), promDuration(subqueryStep(history)))
 }
 
 // MemoryQuery is the PromQL of the memory maximum of every container, in
@@ -264,20 +283,30 @@ func MemoryQuery(namespaces []string, history time.Duration) string {
 }
 
 // usageFromPrometheus sets the usage of the containers to the history of
-// Prometheus.
-func usageFromPrometheus(ctx context.Context, inv *inventory, q Querier, opts *Options) error {
+// Prometheus. It returns a warning if Prometheus has no series of the
+// namespaces.
+func usageFromPrometheus(ctx context.Context, inv *inventory, q Querier, opts *Options) (string, error) {
 	cpu, err := query(ctx, q, CPUQuery(opts.Namespaces, opts.History, opts.CPUPercentile))
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	mem, err := query(ctx, q, MemoryQuery(opts.Namespaces, opts.History))
 	if err != nil {
-		return err
+		return "", err
 	}
 
+	warning := ""
+
 	if len(cpu) == 0 && len(mem) == 0 {
-		return errors.New("prometheus " + q.String() + " has no container_cpu_usage_seconds_total and no container_memory_working_set_bytes (cAdvisor metrics of the kubelet)")
+		msg := "prometheus " + q.String() + " has no container_cpu_usage_seconds_total and no container_memory_working_set_bytes (cAdvisor metrics of the kubelet)"
+		// Without a namespace filter, the metrics are missing. With one,
+		// the namespaces may just have no containers.
+		if len(opts.Namespaces) == 0 {
+			return "", errors.New(msg)
+		}
+
+		warning = msg + " of the namespaces " + strings.Join(opts.Namespaces, ", ")
 	}
 
 	matchers := inv.podNameMatchers()
@@ -288,7 +317,7 @@ func usageFromPrometheus(ctx context.Context, inv *inventory, q Querier, opts *O
 		r.Memory = max(r.Memory, int64(v))
 	})
 
-	return nil
+	return warning, nil
 }
 
 // apply sets the usage of the containers of the samples, the maximum over

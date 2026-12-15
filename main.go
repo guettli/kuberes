@@ -56,7 +56,7 @@ func (f *flags) register(cmd *cobra.Command) {
 	pf.StringVar(&f.kubeconfig, "kubeconfig", "", "path to the kubeconfig (default: $KUBECONFIG or ~/.kube/config)")
 	pf.StringVar(&f.context, "context", "", "kubeconfig context (default: the current context)")
 	pf.StringSliceVarP(&f.namespaces, "namespace", "n", nil, "namespaces to scan, repeat or separate by commas (default: all)")
-	pf.StringVar(&f.prometheusURL, "prometheus-url", os.Getenv("KUBERES_PROMETHEUS_URL"),
+	pf.StringVar(&f.prometheusURL, "prometheus-url", "",
 		"URL of Prometheus, for example http://localhost:9090 (default: $KUBERES_PROMETHEUS_URL, else a Prometheus service found in the cluster)")
 	pf.StringVar(&f.promService, "prometheus-service", "",
 		"Prometheus service as namespace/name:port, queried through the API server (needs get on services/proxy), for example monitoring/prometheus-operated:web")
@@ -142,11 +142,17 @@ func (f *flags) scanner() (web.ScanFunc, error) {
 		MemoryBuffer:       f.memoryBuffer,
 		Context:            contextName,
 	}
+	// $KUBERES_PROMETHEUS_URL only if no flag names a Prometheus.
+	promURL := f.prometheusURL
+	if promURL == "" && f.promService == "" {
+		promURL = os.Getenv("KUBERES_PROMETHEUS_URL")
+	}
+
 	switch {
-	case f.prometheusURL != "" && f.promService != "":
+	case promURL != "" && f.promService != "":
 		return nil, errors.New("--prometheus-url and --prometheus-service exclude each other")
-	case f.prometheusURL != "":
-		opts.Prometheus = &scan.HTTPQuerier{URL: f.prometheusURL, Client: &http.Client{Timeout: 2 * time.Minute}}
+	case promURL != "":
+		opts.Prometheus = &scan.HTTPQuerier{URL: promURL, Client: &http.Client{Timeout: 2 * time.Minute}}
 	case f.promService != "":
 		opts.Prometheus, err = scan.ParseServiceProxy(kube, f.promService)
 		if err != nil {
@@ -189,8 +195,8 @@ Without a subcommand, kuberes prints one line per container:
 
 REC is the recommended request (for memory also the limit), USE the usage, "-"
 an unset or unknown value. "kuberes serve" serves the same as web pages.`,
-		Example: `  kuberes
-  -n default,monitoring --no-headers | awk '$5 == "-"'   # containers without CPU request
+		Example: `  kuberes                         # all namespaces
+  kuberes -n default,monitoring --no-headers | awk '$5 == "-"'   # containers without CPU request
   kubectl -n monitoring port-forward svc/prometheus-operated 9090 &
   kuberes --prometheus-url http://localhost:9090
   kuberes serve`,
@@ -274,7 +280,7 @@ func serve(ctx context.Context, f *flags, listen string, interval time.Duration)
 		return err
 	}
 
-	srv, err := web.New(scanFn)
+	srv, err := web.New(ctx, scanFn)
 	if err != nil {
 		return err
 	}
@@ -284,19 +290,20 @@ func serve(ctx context.Context, f *flags, listen string, interval time.Duration)
 		return fmt.Errorf("listen: %w", err)
 	}
 
-	slog.Info("scanning")
-
-	err = srv.Refresh(ctx)
-	if err != nil {
-		// The page shows the error, the Rescan button retries.
-		slog.Error("scan failed", "error", err)
-	}
+	// The pages say "Scanning" until the first scan is done; a failed scan
+	// shows its error, the Rescan button retries.
+	srv.Rescan()
 
 	if interval > 0 {
 		go srv.RefreshEvery(ctx, interval)
 	}
 
-	httpServer := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	handler := srv.Handler()
+	if addr, ok := ln.Addr().(*net.TCPAddr); ok && addr.IP.IsLoopback() {
+		handler = web.LocalhostOnly(handler)
+	}
+
+	httpServer := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 
 	go func() {
 		<-ctx.Done()

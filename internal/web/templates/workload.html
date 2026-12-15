@@ -18,6 +18,6 @@ Recommendation: CPU request = usage percentile, no CPU limit; memory request = l
 </table></div>
 {{range .Data.Rows}}{{if .Kubectl}}<h2 style="font-size:15px">Apply the recommendation of {{.Container.Name}}</h2>
 <pre>{{.Kubectl}}</pre>{{if ne .Limits.CPU -1}}<p class="help">The container has a CPU limit of {{cpu .Limits.CPU}}: kubectl set resources cannot remove it, edit the manifest.</p>{{end}}{{end}}{{end}}
-<h2 style="font-size:15px">Running pods ({{len $w.Pods}})</h2>
+<h2 style="font-size:15px">Pods ({{len $w.Pods}}, running or pending)</h2>
 {{if $w.Pods}}<ul>{{range $w.Pods}}<li><code>{{.}}</code></li>{{end}}</ul>{{else}}<p class="help">None.</p>{{end}}
 {{end}}

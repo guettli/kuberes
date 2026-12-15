@@ -55,6 +55,16 @@ hooks = [
     always_run = true
   },
   {
+    # Fails on vulnerabilities which the code can reach, also in the Go
+    # standard library: update go in mise.toml.
+    id = "govulncheck",
+    name = "govulncheck",
+    language = "system",
+    entry = "govulncheck ./...",
+    pass_filenames = false,
+    always_run = true
+  },
+  {
     id = "shellcheck",
     name = "shellcheck",
     language = "system",
