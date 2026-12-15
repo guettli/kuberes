@@ -93,13 +93,18 @@ func (q *ServiceProxyQuerier) Query(ctx context.Context, query string) ([]byte, 
 		DoRaw(ctx)
 	if err != nil {
 		// The proxy returns the 400 of a bad query as an error with the
-		// body of Prometheus. Any other body is a Status of the API server
-		// (forbidden, no endpoints): err has its message.
+		// body of Prometheus. Any other body is from the API server
+		// (forbidden, service not found, no endpoints): a Status, whose
+		// message err has, or text, which err lacks.
 		if isPrometheusError(body) {
 			return body, nil
 		}
 
-		return nil, fmt.Errorf("prometheus query through service proxy %s: %w", q, err)
+		if len(body) > 0 && !json.Valid(body) {
+			return nil, fmt.Errorf("prometheus query through %s: %w: %s", q, err, truncate(string(body), 200))
+		}
+
+		return nil, fmt.Errorf("prometheus query through %s: %w", q, err)
 	}
 
 	return body, nil
@@ -282,31 +287,24 @@ func MemoryQuery(namespaces []string, history time.Duration) string {
 		containerSelector(namespaces), promDuration(history))
 }
 
+// errNoSeries: Prometheus has no series of the scanned namespaces.
+var errNoSeries = errors.New("no series")
+
 // usageFromPrometheus sets the usage of the containers to the history of
-// Prometheus. It returns a warning if Prometheus has no series of the
-// namespaces.
-func usageFromPrometheus(ctx context.Context, inv *inventory, q Querier, opts *Options) (string, error) {
+// Prometheus.
+func usageFromPrometheus(ctx context.Context, inv *inventory, q Querier, opts *Options) error {
 	cpu, err := query(ctx, q, CPUQuery(opts.Namespaces, opts.History, opts.CPUPercentile))
 	if err != nil {
-		return "", err
+		return err
 	}
 
 	mem, err := query(ctx, q, MemoryQuery(opts.Namespaces, opts.History))
 	if err != nil {
-		return "", err
+		return err
 	}
 
-	warning := ""
-
 	if len(cpu) == 0 && len(mem) == 0 {
-		msg := "prometheus " + q.String() + " has no container_cpu_usage_seconds_total and no container_memory_working_set_bytes (cAdvisor metrics of the kubelet)"
-		// Without a namespace filter, the metrics are missing. With one,
-		// the namespaces may just have no containers.
-		if len(opts.Namespaces) == 0 {
-			return "", errors.New(msg)
-		}
-
-		warning = msg + " of the namespaces " + strings.Join(opts.Namespaces, ", ")
+		return fmt.Errorf("%w: prometheus %s has no container_cpu_usage_seconds_total and no container_memory_working_set_bytes (cAdvisor metrics of the kubelet)", errNoSeries, q)
 	}
 
 	matchers := inv.podNameMatchers()
@@ -317,7 +315,7 @@ func usageFromPrometheus(ctx context.Context, inv *inventory, q Querier, opts *O
 		r.Memory = max(r.Memory, int64(v))
 	})
 
-	return warning, nil
+	return nil
 }
 
 // apply sets the usage of the containers of the samples, the maximum over

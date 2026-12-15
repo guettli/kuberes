@@ -241,10 +241,16 @@ const safe = `[bcdfghjklmnpqrstvwxz2456789]`
 // suffixPattern: a name plus the random suffix of a pod.
 const suffixPattern = `^%s-` + safe + `{5}$`
 
+// hashPattern: the pod-template-hash of a ReplicaSet of a Deployment, the
+// decimal digits of a uint32 mapped to the safe alphabet.
+const hashPattern = `[4-9bcdf]{1,10}`
+
 // Pod names of the controllers, for pods of the history which no longer
-// run. Workloads of other kinds count only their current pods.
+// run. Workloads of other kinds count only their current pods. The API
+// server cuts a generated name to 63 characters: the pods of a workload
+// with a name longer than about 45 characters do not match.
 var podNamePatterns = map[string]string{
-	kindDeployment:  `^%s-` + safe + `{6,10}-` + safe + `{5}$`,
+	kindDeployment:  `^%s-` + hashPattern + `-` + safe + `{5}$`,
 	kindStatefulSet: `^%s-[0-9]+$`,
 	kindDaemonSet:   suffixPattern,
 	kindCronJob:     `^%s-[0-9]+-` + safe + `{5}$`,

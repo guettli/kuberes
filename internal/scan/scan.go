@@ -2,6 +2,8 @@ package scan
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"time"
 
 	"k8s.io/client-go/kubernetes"
@@ -93,12 +95,17 @@ func collectUsage(ctx context.Context, clients Clients, opts *Options, inv *inve
 	}
 
 	if prom != nil {
-		warning, err := usageFromPrometheus(ctx, inv, prom, opts)
-		if err == nil {
-			if warning != "" {
-				report.Warnings = append(report.Warnings, warning)
-			}
+		err := usageFromPrometheus(ctx, inv, prom, opts)
 
+		// The namespaces of -n may just have no containers in the history
+		// of a Prometheus given by the user. A discovered Prometheus
+		// without series may not scrape cAdvisor: fall back below.
+		if errors.Is(err, errNoSeries) && opts.Prometheus != nil && len(opts.Namespaces) > 0 {
+			report.Warnings = append(report.Warnings, err.Error()+" of the namespaces "+strings.Join(opts.Namespaces, ", "))
+			err = nil
+		}
+
+		if err == nil {
 			report.Source = SourcePrometheus
 			report.SourceDetail = prom.String()
 

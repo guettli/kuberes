@@ -20,7 +20,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if ! kind get clusters | grep -qx "$cluster"; then
+if ! kind get clusters | grep -x "$cluster" >/dev/null; then
     kind create cluster --name "$cluster" --wait 120s
 fi
 export KUBECONFIG=$tmp/kubeconfig
@@ -214,13 +214,14 @@ grep -q '"source": "prometheus"' "$tmp/prom.json"
 grep -q '"sourceDetail": "service kuberes-prom/prometheus:http (API server proxy)"' "$tmp/prom.json"
 
 echo "--- --prometheus-service, and its errors"
-"$tmp/kuberes" -n "$ns" --history 10m --no-headers --prometheus-service kuberes-prom/prometheus:http | grep -q ' Deployment/demo '
+"$tmp/kuberes" -n "$ns" --history 10m --no-headers --prometheus-service kuberes-prom/prometheus:http >"$tmp/out"
+grep -F ' Deployment/demo ' "$tmp/out"
 if "$tmp/kuberes" -n "$ns" --prometheus-service kuberes-prom/nope:http 2>"$tmp/stderr"; then
     echo "--prometheus-service of a missing service succeeded"
     exit 1
 fi
 cat "$tmp/stderr"
-grep -q 'not found' "$tmp/stderr"
+grep -F 'service kuberes-prom/nope:http' "$tmp/stderr"
 
 echo "--- all namespaces, JSON"
 "$tmp/kuberes" --no-prometheus-discovery -o json >"$tmp/report.json"
@@ -236,7 +237,8 @@ for _ in $(seq 1 60); do
 done
 check_page() {
     local path=$1 want=$2
-    if ! curl -sf "http://127.0.0.1:18080$path" | grep -qF -- "$want"; then
+    # grep without -q reads all: curl must not fail on a closed pipe.
+    if ! curl -sf "http://127.0.0.1:18080$path" | grep -F -- "$want" >/dev/null; then
         echo "page $path does not contain: $want"
         exit 1
     fi
@@ -244,7 +246,7 @@ check_page() {
 }
 check_page / 'href="/ns/kube-system"'
 check_page "/ns/$ns" "href=\"/ns/$ns/Deployment/demo\""
-check_page "/ns/$ns/Deployment/demo" 'Running pods (2)'
+check_page "/ns/$ns/Deployment/demo" 'Pods (2, running or pending)'
 check_page '/containers?sort=mem' 'Deployment/coredns'
 check_page /report.json '"context"'
 echo "e2e ok"

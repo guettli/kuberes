@@ -88,6 +88,8 @@ func (s *Server) Refresh(ctx context.Context) error {
 	s.scanning.Lock()
 	defer s.scanning.Unlock()
 
+	s.running.Store(true)
+
 	return s.doScan(ctx)
 }
 
@@ -96,6 +98,9 @@ func (s *Server) Rescan() {
 	if !s.scanning.TryLock() {
 		return
 	}
+
+	// Before the goroutine: the page of the redirect says "Scanning".
+	s.running.Store(true)
 
 	go func() {
 		defer s.scanning.Unlock()
@@ -132,7 +137,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /report.json", s.withReport(s.reportJSON))
 	mux.HandleFunc("POST /refresh", s.refresh)
 
-	return mux
+	// Only a form of this server may start a scan, not one of another site
+	// (CSRF): rejects a POST with Sec-Fetch-Site cross-site or same-site,
+	// or with an Origin of another host.
+	return http.NewCrossOriginProtection().Handler(mux)
 }
 
 // LocalhostOnly answers only requests for localhost or a loopback address,
@@ -180,6 +188,8 @@ type handler func(w http.ResponseWriter, r *http.Request, p *page)
 
 func (s *Server) withReport(h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		scanning := s.running.Load()
+
 		report, err := s.current()
 		if report == nil {
 			if err == nil {
@@ -187,16 +197,16 @@ func (s *Server) withReport(h handler) http.HandlerFunc {
 			}
 
 			title := "Scan failed"
-			if s.running.Load() {
+			if scanning {
 				title, err = "Scanning", nil
 			}
 
-			s.render(w, http.StatusServiceUnavailable, "error", &page{Path: r.URL.Path, Title: title, ScanError: err, Scanning: s.running.Load()})
+			s.render(w, http.StatusServiceUnavailable, "error", &page{Path: r.URL.Path, Title: title, ScanError: err, Scanning: scanning})
 
 			return
 		}
 
-		h(w, r, &page{Report: report, ScanError: err, Scanning: s.running.Load(), Path: r.URL.RequestURI()})
+		h(w, r, &page{Report: report, ScanError: err, Scanning: scanning, Path: r.URL.RequestURI()})
 	}
 }
 
@@ -293,18 +303,6 @@ func (s *Server) reportJSON(w http.ResponseWriter, _ *http.Request, p *page) {
 }
 
 func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
-	// Only a form of this server may start a scan, not one of another site
-	// (CSRF). Browsers send Sec-Fetch-Site, older ones Origin.
-	site := r.Header.Get("Sec-Fetch-Site")
-	origin := r.Header.Get("Origin")
-
-	if (site != "" && site != "same-origin" && site != "none") ||
-		(site == "" && origin != "" && origin != "http://"+r.Host) {
-		http.Error(w, "cross-site request", http.StatusForbidden)
-
-		return
-	}
-
 	s.Rescan()
 	http.Redirect(w, r, localPath(r.FormValue("back")), http.StatusSeeOther) //nolint:gosec // localPath allows only paths of this server.
 }
@@ -322,9 +320,8 @@ func localPath(back string) string {
 	return u.RequestURI()
 }
 
-// doScan scans; the caller holds s.scanning.
+// doScan scans; the caller holds s.scanning and has set s.running.
 func (s *Server) doScan(ctx context.Context) error {
-	s.running.Store(true)
 	defer s.running.Store(false)
 
 	report, err := s.scan(ctx)

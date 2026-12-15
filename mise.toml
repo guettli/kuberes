@@ -17,7 +17,7 @@ kind = "0.33.0"
 kubectl = "1.36.1"
 
 [tasks.check]
-description = "The checks of CI except e2e: tests, release builds, lint"
+description = "The checks of CI except e2e: tests, release builds, lint, govulncheck"
 run = ["mise run test", "mise run build-all", "mise run lint"]
 
 [tasks.test]
